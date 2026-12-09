@@ -481,7 +481,34 @@ def create_hex_grid(gdf=None, bounds=None, n_cells=10, overlap=False, crs="EPSG:
         grid = grid.sjoin(gdf, how='inner').drop_duplicates('geometry')[cols]
     return grid
 
-def grid_metrics(grid, gdf, threshold=0):
+def count_grid(gdf, grid, n_cells=30, threshold=0):
+    """
+    Count the number of points in a gdf in each grid cell.
+    Parameters:
+        grid: GeoDataFrame, the hexagonal grid created by `create_hex_grid`.
+        gdf: GeoDataFrame, the GeoDataFrame of points.
+        threshold: only return cells with counts above this value, None to ignore
+    Returns:
+        grid: GeoDataFrame with a new column `value_column` containing the count of points.
+    """
+
+    # Perform spatial join
+    joined = gpd.sjoin(gdf, grid, how='inner', predicate='within')
+    # Add geometry to the joined table so the dispersion function can see it
+    # We join the grid geometry onto the points based on grid_id
+    joined = joined.merge(grid[['grid_id', 'geometry']], on='grid_id', suffixes=('', '_hex'))
+    stats = joined.groupby('grid_id').apply(lambda x: pd.Series({
+        'count': x.shape[0]
+    }))
+    # map back to original grid
+    grid = grid.merge(stats, on='grid_id', how='left').fillna(0)
+    grid = grid.set_index('grid_id',drop=False)
+    grid.index.name='index'
+    if threshold >0:
+        grid = grid[grid['count'] > threshold].copy()   
+    return grid
+
+def grid_metrics(grid, gdf, threshold=0, cols=None):
     """
     Count the number of points in a gdf in each grid cell. Also gets some bin metrics using
     gdf points.
@@ -518,7 +545,10 @@ def grid_metrics(grid, gdf, threshold=0):
     # calculate area ratio
     clipped_area = grid['geometry'].intersection(ireland_mask).area
     grid['area_ratio'] = clipped_area / grid['geometry'].area
-    x = gdf[['sample','HERD_NO','short_name','geometry']]
+    if cols is not None:
+        x = gdf[cols]
+    else:
+        x = gdf
     grid['shannon_diversity'] = grid_shannon_index(grid, x)
     grid['goods_coverage'] = grid_goods_coverage(grid, x)
     k=0.2
@@ -529,7 +559,8 @@ def grid_metrics(grid, gdf, threshold=0):
         grid = grid[grid['count'] > threshold].copy()
     return grid
 
-def get_grid_with_metrics(df, grid=None, n_cells=30):
+def get_grid_with_metrics(df, grid=None, n_cells=30,
+                          cols=['sample','HERD_NO','short_name','geometry']):
     """Get hex grid of counts using a df of points.
     We can provide a grid or compute one with n_cells"""
 
@@ -537,7 +568,7 @@ def get_grid_with_metrics(df, grid=None, n_cells=30):
         grid = create_hex_grid(df, n_cells=n_cells)
     else:
         grid = grid.copy()
-    grid = grid_metrics(grid, df)
+    grid = grid_metrics(grid, df, cols=cols)
     #mask grid to map
     grid = grid[grid.intersects(ireland_mask)].copy()
     return grid, ireland_mask
@@ -1506,7 +1537,7 @@ def get_testing_total(x, sr):
         return 0
 
 def get_herd_context(herd_no, metadata, moves, testing, feedlots,
-                     lpis, lpis_cent, grid=None, dist=4000, tags=None):
+                     lpis, lpis_cent, grid=None, dist=4000, snp_col="snp5", tags=None):
     """
     Computes and returns all WGS and epidemiological context for a single target herd.
     Args:
@@ -1517,9 +1548,9 @@ def get_herd_context(herd_no, metadata, moves, testing, feedlots,
         feedlots: CFU data
         lpis: all land parcels, a geodataframe
         lpis_cent: centroid points of all herds in lpis, a geodataframe
-        snp_dist: snp disance matrix
         grid: hex grid for ireland
         dist: distance at which to consider near neighbours
+        snp_col: cluster level to use for relatedness, default is "snp5"
         tags: limit to specific animal ids
     Returns:
         A dictionary containing all context elements for the target herd.
@@ -1529,6 +1560,8 @@ def get_herd_context(herd_no, metadata, moves, testing, feedlots,
     badger = metadata[metadata.Species=='Badger']
     # --- Current Herd Data (Isolates) ---
     herd_isolates = metadata[metadata.HERD_NO == herd_no].copy()
+    if snp_col not in herd_isolates.columns or snp_col not in metadata.columns:
+        raise ValueError(f"SNP column '{snp_col}' not found in metadata.")
     #filter
     if tags is not None:
         herd_isolates = herd_isolates[herd_isolates['Animal_ID'].isin(tags)]
@@ -1564,12 +1597,18 @@ def get_herd_context(herd_no, metadata, moves, testing, feedlots,
     qry = list(nb10.SPH_HERD_N) + list(nb_badger10.HERD_NO)
     neighbour10_isolates = metadata[metadata.HERD_NO.isin(qry)]
 
-    # any related isolates
-    snp5_clusters = set(herd_isolates.snp5)
-    snp10_clusters = set(herd_isolates.snp10)
+    # any related isolates at 'close' snp and snp10 level
+    # for now we can vary close snp level but not snp10 (mainly for benchmarking reasons)
+    #snp5_clusters = set(herd_isolates.snp5)
+    snp_clusters = set(herd_isolates[snp_col].dropna())
+    snp_related = metadata[
+        (metadata[snp_col].isin(snp_clusters))
+        & (metadata.HERD_NO != herd_no)
+    ]
 
-    snp5_related = metadata[(metadata.snp5.isin(snp5_clusters)) & (metadata.HERD_NO!=herd_no)]
-    snp10_related = metadata[(metadata.snp5.isin(snp10_clusters)) & (metadata.HERD_NO!=herd_no)]
+    #snp5_related = metadata[(metadata.snp5.isin(snp5_clusters)) & (metadata.HERD_NO!=herd_no)]
+    snp10_clusters = set(herd_isolates.snp10)
+    snp10_related = metadata[(metadata.snp10.isin(snp10_clusters)) & (metadata.HERD_NO!=herd_no)]
 
     # --- Movement Data ---
     # Get moves into this herd for sampled animals
@@ -1637,12 +1676,9 @@ def get_herd_context(herd_no, metadata, moves, testing, feedlots,
     is_singleton: bool = len(herd_isolates) == 1
     current_strains = herd_isolates['short_name'].unique()
     nb_strains = neighbour_isolates['short_name'].unique()
-    nb_snp5 = neighbour_isolates.snp5.unique()
+    #nb_snp5 = neighbour_isolates.snp5.unique()
+    nb_snp_clusters = neighbour_isolates[snp_col].dropna().unique()
 
-    if 'snp5' in herd_isolates.columns:
-        current_snp5 = set(herd_isolates['snp5'].dropna())
-    else:
-        current_snp5 = ''
     if herd_movements is not None:
         sample_moves_in = len(herd_movements)
     else:
@@ -1670,9 +1706,9 @@ def get_herd_context(herd_no, metadata, moves, testing, feedlots,
                 'nearest_sampled_herd':nearest_herd,
                 'herd_strains': current_strains,
                 'neighbour_strains': nb_strains,
-                'herd_snp5': snp5_clusters,
+                'herd_snp5': snp_clusters,
                 'herd_snp10': snp10_clusters,
-                'neighbour_snp5': nb_snp5,
+                'neighbour_snp5': nb_snp_clusters,
                 'CFU':cfu,
                 'std_reactors': srtotal,
                 'lesion_positives': lptotal,
@@ -1694,7 +1730,9 @@ def get_herd_context(herd_no, metadata, moves, testing, feedlots,
         'centroid': cent,
         'grid_cell': cell,
         # Genetic context
-        'snp5_related': snp5_related,
+        'snp_col': snp_col,
+        'snp_related': snp_related,
+        'snp5_related': snp_related, #alias to the old name
         'snp10_related': snp10_related,
         # Spatial Context
         'neighbour_parcels': nb,
@@ -1714,66 +1752,78 @@ def get_herd_context(herd_no, metadata, moves, testing, feedlots,
     return herd_context
 
 def get_animal_context(tag, metadata, lpis, lpis_cent, dist=4000,
-                       animal_moves=None):
+                        animal_moves=None, snp_col="snp5"):
     """
     Animal history, used for movements scoring.
     Args:
         tag: animal ID
         metadata: df of metadata
-        lpis: lips parcels, gdf
+        lpis: lpis parcels, gdf
+        lpis_cent: parcel centroids, gdf
+        dist: distance threshold around intermediate herds (metres)
+        animal_moves: optional pre-fetched moves DataFrame for the animal
+        snp_col: column name in metadata defining SNP clusters (e.g. 'snp3', 'snp5')
     Returns: dict of animal data
     """
 
-    animal_row = metadata[metadata.Animal_ID==tag].iloc[0]
+    if snp_col not in metadata.columns:
+        raise ValueError(f"SNP column '{snp_col}' not found in metadata.")
+
+    matches = metadata[metadata.Animal_ID == tag]
+    if len(matches) == 0:
+        print(f"no metadata found for tag {tag}")
+        return None
+    animal_row = matches.iloc[0]
     herd = animal_row.HERD_NO
+
     if animal_moves is None:
         animal_moves = movement.query_tags(tag)
-    if animal_moves is None or len(animal_moves)==0:
-        print ('no moves found')
+    if animal_moves is None or len(animal_moves) == 0:
+        print("no moves found")
         return None
-    #try:
-    #    herd = animal_moves[animal_moves.data_type=='FACT'].iloc[0].move_from
-    #except:
-    #    herd = animal_moves.iloc[-1].move_from
+
     last_move = animal_moves.move_date.max()
-    #get isolates local to intermediate herds
-    animal_moves = animal_moves[animal_moves.data_type!='FACT']
-    prior_moves = animal_moves[animal_moves.move_from!=herd]
-    #print (prior_moves)
+    # Get isolates local to intermediate herds
+    animal_moves = animal_moves[animal_moves.data_type != "FACT"]
+    prior_moves = animal_moves[animal_moves.move_from != herd]
     prior_herds = list(prior_moves.move_from.dropna())
-    #remove prior herds within 10km of this herd
-    parcels = lpis[lpis.SPH_HERD_N==herd]
+
+    # Remove prior herds within 10km of this herd
+    parcels = lpis[lpis.SPH_HERD_N == herd]
     nb = find_neighbouring_herds(parcels, 10000, lpis_cent, lpis)
     near_herds = list(nb.SPH_HERD_N)
     prior_herds = [x for x in prior_herds if x not in near_herds]
-    print (prior_herds)
-    #get local strains within 4km of prior herds
+
+    # Get local strains within `dist` of prior herds
     int_parcels = lpis[lpis.SPH_HERD_N.isin(prior_herds)]
     int_nb = find_neighbouring_herds(int_parcels, dist, lpis_cent, lpis)
-    #remove this herd
-    int_nb = int_nb[int_nb.SPH_HERD_N!=herd]
+    int_nb = int_nb[int_nb.SPH_HERD_N != herd]
     int_nb = int_nb[~int_nb.SPH_HERD_N.isin(near_herds)]
 
-    print (f'{len(int_nb)} intermediate neighbours')
     int_nb_herds = list(int_nb.SPH_HERD_N)
     int_nb_isolates = find_neighbours(int_parcels, metadata)
     int_nb_isolates = int_nb_isolates[~int_nb_isolates.HERD_NO.isin(near_herds)]
-    int_nb_strains = set(int_nb_isolates.snp5)
-    metrics = {'tag':tag,
-               'herd':herd,
-               'snp5':animal_row.snp5,
-               'moves':len(animal_moves),
-               'last_move':last_move,
-               'prior_herds':prior_herds,
-               'int_neighbours':len(int_nb),
-               'int_neighbour_strains':int_nb_strains
-              }
 
-    data = {'int_neighbour_herds':int_nb_herds,
-            'int_neighbour_isolates':int_nb_isolates
+    int_nb_strains = set(int_nb_isolates[snp_col].dropna())
+
+    metrics = {
+        "tag": tag,
+        "herd": herd,
+        "snp_col": snp_col,
+        "snp_cluster": animal_row[snp_col],
+        "snp5": animal_row.snp5,
+        "moves": len(animal_moves),
+        "last_move": last_move,
+        "prior_herds": prior_herds,
+        "int_neighbours": len(int_nb),
+        "int_neighbour_strains": int_nb_strains,
     }
-    context = {'data':data, 'metrics':metrics}
-    return context
+
+    data = {
+        "int_neighbour_herds": int_nb_herds,
+        "int_neighbour_isolates": int_nb_isolates,
+    }
+    return {"data": data, "metrics": metrics}
 
 def get_animals_context(tags, metadata, lpis, lpis_cent, dist=4000):
     """Context for multiple animals"""

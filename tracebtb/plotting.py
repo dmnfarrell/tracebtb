@@ -341,7 +341,8 @@ def plot_top_category_in_grid(gdf, col, n_cells=10, cmap='viridis', ax=None):
     ax.axis('off')
     return
 
-def plot_grid(grid, mask=None, cmap='plasma', fontsize=7, counts=True, ax=None):
+def plot_grid(grid, mask=None, cmap='plasma', fontsize=7,
+              column='count', show_values=False, ax=None):
     """Plot values from a pre-made grid, optionally mask the grid with a gdf"""
 
     if mask is not None:
@@ -350,19 +351,21 @@ def plot_grid(grid, mask=None, cmap='plasma', fontsize=7, counts=True, ax=None):
         grid = gpd.overlay(grid, mask_gdf, how='intersection')
     if ax is None:
         fig, ax = plt.subplots(figsize=(9, 10))
-    grid.plot(column='count', ax=ax, legend=True, cmap=cmap,
-              edgecolor='k', linewidth=0.3, legend_kwds={"shrink":.5})
+    if column not in grid.columns:
+        column=None; cmap=None
+    grid.plot(column=column, ax=ax, legend=True, cmap=cmap,
+              edgecolor='k', linewidth=0.3, legend_kwds={"shrink":.6})
     ax.axis('off')
-    if counts==True:
-        plot_grid_counts(grid, ax, fontsize)
+    if show_values == True:
+        plot_grid_counts(grid, ax, column, fontsize=fontsize)
     return
 
-def plot_grid_counts(grid, ax, fontsize=7, color='white'):
+def plot_grid_counts(grid, ax, column, fontsize=7, color='white'):
     """Plot values in grid cells"""
 
     for _, row in grid.iterrows():
         centroid = row.geometry.centroid
-        count = row['count']
+        count = row[column]
         ax.text(centroid.x, centroid.y, str(count),
                 ha='center', va='center', fontsize=fontsize, color=color)
     return

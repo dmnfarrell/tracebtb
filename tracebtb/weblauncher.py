@@ -223,7 +223,7 @@ def main():
             SampleSelectionDashboard,
             'Surveillance',
             "#7F372D",
-            logo=os.path.join(logo_path, 'badger.png'),
+            logo=os.path.join(logo_path, 'surveillance.svg'),
             layers=layers,
             treefile=treefile,
             lpis=lpis,
