@@ -35,6 +35,7 @@ import matplotlib.colors as mcolors
 from shapely.geometry import Point
 from pyproj import Transformer
 
+from bokeh.plotting import figure
 from bokeh.models import (ColumnDataSource, GeoJSONDataSource, HoverTool, Range1d,
                           ColorBar, LinearColorMapper)
 from bokeh.events import Tap
@@ -60,9 +61,7 @@ INPUT_CRS = {
 }
 DEFAULT_INPUT_CRS = 'Irish Grid (EPSG:29902)'
 
-THRESHOLD = 2
-#priority score thresholds (0-100), PLACEHOLDER values
-TIERS = [(66, 'Tier 1: High'), (33, 'Tier 2: Medium'), (0, 'Tier 3: Low')]
+
 #columns of the hex grid (as made by tools.grid_metrics) that we report
 GRID_COLS = ['count', 'n_herds', 'spat_disp', #'shannon_diversity',
              'goods_coverage', 'adj_goods_coverage']
@@ -174,7 +173,7 @@ class SampleSelectionDashboard(Dashboard):
         on a phone (see NARROW_ROW_CSS)."""
 
         sw = {'sizing_mode': 'stretch_width'}
-        self.sample_input = pnw.TextInput(name='Sample ID (optional)', **sw)
+        self.herd_input = pnw.TextInput(name='Herd No.', **sw)
         self.crs_select = pnw.Select(name='Coordinate system', options=list(INPUT_CRS),
                                      value=DEFAULT_INPUT_CRS, **sw)
         #widget names can't change, so labels cover all the coordinate systems
@@ -227,17 +226,22 @@ class SampleSelectionDashboard(Dashboard):
                                            min_height=250)
         self.history_table.value = pd.DataFrame()
 
+        self.pm_hist_pane = pn.pane.Bokeh(height=200)
+        self.sequenced_hist_pane = pn.pane.Bokeh(height=200)
+
         markdown_path = os.path.join(module_path, 'assets', 'notes.md')
         with open(markdown_path, 'r', encoding='utf-8') as f:
             markdown_content = f.read()
         # Load it into your Panel pane
         self.about_pane = pn.pane.Markdown(markdown_content, **sw)
         #self.about_pane = pn.pane.Markdown(self.notes(), **sw)
-        right_panel = pn.Tabs(('Result', result), ('History', self.history_table),
+        right_panel = pn.Tabs(('Result', result),
+                              ('Metrics', pn.Column(self.pm_hist_pane,self.sequenced_hist_pane)),
+                              ('History', self.history_table),
                               ('Notes', self.about_pane), width=430, dynamic=True,
                               stylesheets=[NARROW_PANEL_CSS])
 
-        widgets = pn.Column(self.sample_input, self.crs_select, self.x_input, self.y_input,
+        widgets = pn.Column(self.herd_input, self.crs_select, self.x_input, self.y_input,
                             self.score_btn, self.clear_btn, hint, self.tap_mode,
                             self.provider_input, self.layer_toolbar(),
                             width=240, stylesheets=[NARROW_PANEL_CSS])
@@ -250,7 +254,7 @@ class SampleSelectionDashboard(Dashboard):
 
         #key: (tooltip, icon, shown at start). Icons are Tabler icon names, chosen to
         #echo the glyph used on the map: hexagon grid, square badgers, triangle PM, circle cattle
-        layers = {'grid': ('Coverage grid', get_icon('hexbin'), True),
+        layers = {'grid': ('Coverage grid', get_icon('hexbin'), False),
                   'badger': ('Badgers (sequenced)', get_icon('badger'), False),
                   'pm': ('Badger PM records', get_icon('badger_pm'), False),
                   'cattle': ('Cattle (sequenced)', get_icon('cow'), False)}
@@ -347,8 +351,12 @@ class SampleSelectionDashboard(Dashboard):
         self.radius_source = ColumnDataSource(data={'xs': [], 'ys': []})
         p.patches('xs', 'ys', source=self.radius_source, fill_color='gold', fill_alpha=0.08,
                   line_color='black', line_dash='dashed', line_width=1.5)
+        self.pm_radius_source = ColumnDataSource(data={'xs': [], 'ys': []})
+        p.patches('xs', 'ys', source=self.pm_radius_source, fill_color='blue', fill_alpha=0.03,
+                  line_color='black', line_dash='dashed', line_width=1.5)
+
         self.sample_source = ColumnDataSource(data={'x': [], 'y': []})
-        p.scatter('x', 'y', source=self.sample_source, marker='star', size=26, fill_color='gold',
+        p.scatter('x', 'y', source=self.sample_source, marker='star', size=24, fill_color='gold',
                   line_color='black', line_width=1.5, legend_label='New sample')
 
         p.legend.location = 'top_left'
@@ -432,12 +440,26 @@ class SampleSelectionDashboard(Dashboard):
         circle = gpd.GeoSeries([pt.buffer(10000)], crs=IRISH_GRID).to_crs(WEB_MERCATOR)
         xs, ys = circle.iloc[0].exterior.coords.xy
         self.radius_source.data = {'xs': [list(xs)], 'ys': [list(ys)]}
+        circle = gpd.GeoSeries([pt.buffer(2000)], crs=IRISH_GRID).to_crs(WEB_MERCATOR)
+        xs, ys = circle.iloc[0].exterior.coords.xy
+        self.pm_radius_source.data = {'xs': [list(xs)], 'ys': [list(ys)]}
         if zoom:
             x0, y0, x1, y1 = circle.iloc[0].bounds
             padx, pady = (x1 - x0) * 0.6, (y1 - y0) * 0.6
             self.fig.x_range.start, self.fig.x_range.end = x0 - padx, x1 + padx
             self.fig.y_range.start, self.fig.y_range.end = y0 - pady, y1 + pady
         return
+
+    def plot_pm_positives(self, df):
+        """Get PM pos plot"""
+
+        x = [str(i) for i in df.index]
+        vals = df.values
+        p = figure(x_range=x, height=250, title="PM Positive",
+                toolbar_location=None, tools="")
+        p.vbar(x=x, top=vals, width=0.9)
+        self.pm_hist_pane.object = p
+        return p
 
     #scoring
 
@@ -450,13 +472,14 @@ class SampleSelectionDashboard(Dashboard):
             return
         try:
             ctx = surv.get_location_context(pt, self.meta, self.iregrid, self.pm,
-                                       radius=4000)
+                                       radius=10000)
             res = surv.compute_priority(ctx)
         except Exception as e:
             self.show_status(f'Scoring failed: {type(e).__name__}: {e}')
             raise
         self.update_marker(zoom=False)
         self.show_result(ctx, res)
+        self.show_tables(ctx, pt)
         return
 
     def show_status(self, msg=''):
@@ -467,26 +490,44 @@ class SampleSelectionDashboard(Dashboard):
     def show_result(self, ctx, res):
         """Update result panes and history"""
 
-        msg = '' if ctx['in_ireland'] else 'Location is outside the Ireland county boundaries.'
-        self.show_status(msg)
+        if ctx['in_ireland']:
+            msg = ''
+        else:
+            self.clear()
+            msg = 'Location is outside the Ireland county boundaries.'
+            self.show_status(msg)
+            self.decision_pane.object = f'<h3>N/A</h3>'
+            return
+
         score = res['score']
         status = res['status']
         self.score_indicator.visible = score is not None
         self.decision_pane.object = ''
+        if status == 'YES':
+            clr = 'green'
+        else:
+            clr = 'red'
         if score is not None:
             self.score_indicator.value = round(score,1)
-            self.decision_pane.object = f'<h3>Proceed:</h3><p><h1 style="color: red;">{status}</h1>'
+            self.decision_pane.object = f'<h2>Decision:</h2><p><h1 style="color: {clr};">{status}</h1>'
 
         self.reasons_pane.object = '\n'.join(f'* {r}' for r in res['reasons'])
         self.context_table.object = self.context_frame(ctx)
 
         self.results.append({
-            'sample': self.sample_input.value or f'sample {len(self.results)+1}',
+            'sample': self.herd_input.value or f'sample {len(self.results)+1}',
             'X (IG)': round(ctx['x']), 'Y (IG)': round(ctx['y']),
             'grid_id': ctx['grid_id'], 'County': ctx['County'],
             'adj_coverage': None if pd.isna(ctx['adj_goods_coverage']) else round(ctx['adj_goods_coverage'], 2),
             'score': None if score is None else round(score)})
         self.history_table.value = pd.DataFrame(self.results)
+        return
+
+    def show_tables(self, ctx, pt):
+        """Update metric table panes"""
+
+        pmt = surv.pm_tables(self.pm, pt)
+        self.plot_pm_positives(pmt['pm_pos_by_year'])
         return
 
     def context_frame(self, ctx):
@@ -500,18 +541,16 @@ class SampleSelectionDashboard(Dashboard):
         rows = {
             'Grid cell': f(ctx['grid_id']), 'County': f(ctx['County']),
             'Sequenced isolates in cell': f(ctx['count'], 0),
-            'Herds/setts in cell': f(ctx['n_herds'], 0),
-            "Good's coverage": f(ctx['goods_coverage']),
-            'Spatial dispersion': f(ctx['spat_disp']),
+            'Unique Herds/setts in cell': f(ctx['n_herds'], 0),
             "Adj. Good's coverage": f(ctx['adj_goods_coverage']),
-            #'Shannon diversity': f(ctx['shannon_diversity']),
-            f'Sequenced badgers in grid cell': f(ctx['n_badger_seq']),
+            #f'Sequenced badgers in grid cell': f(ctx['n_badger_seq_cell']),
             f'Sequenced badgers within {r}': f(ctx['n_badger_seq_near']),
             'Nearest sequenced badger (km)': f(ctx['nearest_badger_seq_km'], 1),
-            f'Sequenced cattle within {r}': f(ctx['n_cattle_seq']),
+            f'Sequenced cattle within {r}': f(ctx['n_cattle_seq_cell']),
             f'Distinct strains within {r}': f(ctx['n_strains_local']),
-            f'Badger PM records within {r}': f(ctx['n_pm']),
-            'Nearest PM record (km)': f(ctx['nearest_pm_km'], 1),
+            f'Badger PM records within {r}': f(ctx['pm_n_tested']),
+            f'Badger PM positive within {r}': f(ctx['pm_n_positive']),
+            f'Most recent sequence within {r}': f(ctx['last_seq_year'])
         }
         return pd.DataFrame(pd.Series(rows), columns=['value'])
 
@@ -520,7 +559,7 @@ class SampleSelectionDashboard(Dashboard):
 
         self.x_input.value = None
         self.y_input.value = None
-        self.sample_input.value = ''
+        self.herd_input.value = ''
         self.score_indicator.visible = False
         #self.tier_pane.object = ''
         self.reasons_pane.object = ''
@@ -542,13 +581,13 @@ class BadgerPMDashboard(Dashboard):
         sett_table = kwargs.get('sett_table')
         if sett_table is None and 'sett_locs' in settings:
             sett_file = settings['sett_locs']
-            self.sett_table = load_sett_table(sett_file)
+            self.sett_table = surv.load_sett_table(sett_file)
 
         else:
             self.sett_table = sett_table
         pm = kwargs.get('badger_pm')
         if pm is None:
-            pm = load_badger_pm_table(settings.get('badger_pm'))
+            pm = surv.load_badger_pm_table(settings.get('badger_pm'))
         self.pm = pm
         self.results = []
         self.new_point = None
@@ -649,8 +688,9 @@ class BadgerPMDashboard(Dashboard):
             self.show_status('Enter a valid Sett ID / Animal ID or ensure it exists in the sett table.')
             return
         try:
-            ctx = get_location_context(pt, self.meta, self.iregrid, self.pm, radius=4000)
-            res = compute_priority(ctx)
+            ctx = surv.get_location_context(pt, self.meta, self.iregrid, self.pm,
+                                             radius=10000)
+            res = surv.compute_priority(ctx)
             res['sett_id'] = self.sett_input.value
         except Exception as e:
             self.show_status(f'Scoring failed: {type(e).__name__}: {e}')
@@ -661,16 +701,18 @@ class BadgerPMDashboard(Dashboard):
     def show_result(self, ctx, res):
         """Update result panes and history"""
 
-        #msg = '' if ctx['in_ireland'] else 'Location is outside the Ireland county boundaries.'
-        #self.show_status(msg)
         score = res['score']
         status = res['status']
         self.sett_id_pane.object = 'Sett ID: '+ res['sett_id']
         self.score_indicator.visible = score is not None
         self.decision_pane.object = ''
+        if status == 'YES':
+            clr = 'green'
+        else:
+            clr = 'red'
         if score is not None:
             self.score_indicator.value = round(score,1)
-            self.decision_pane.object = f'<h3>Proceed:</h3><p><h1 style="color: red;">{status}</h1>'
+            self.decision_pane.object = f'<h2>Decision:</h2><p><h1 style="color: {clr};">{status}</h1>'
 
         self.reasons_pane.object = '\n'.join(f'* {r}' for r in res['reasons'])
 
@@ -681,6 +723,7 @@ class BadgerPMDashboard(Dashboard):
             'adj_coverage': None if pd.isna(ctx['adj_goods_coverage']) else round(ctx['adj_goods_coverage'], 2),
             'score': None if score is None else round(score)})
         self.history_table.value = pd.DataFrame(self.results)
+
         return
 
     def show_status(self, msg=''):
@@ -692,7 +735,7 @@ class BadgerPMDashboard(Dashboard):
         """Clear entered inputs and results."""
 
         self.sett_input.value = ''
-        self.sample_input.value = ''
+        self.herd_input.value = ''
         self.score_indicator.visible = False
         self.decision_pane.object = ''
         self.reasons_pane.object = ''
