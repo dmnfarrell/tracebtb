@@ -32,7 +32,7 @@ pn.extension('tabulator')
 pn.config.throttled = True
 
 from tracebtb import (core, tools, plotting, trees, bokeh_plot,
-                      source_attribution, movement, slides)
+                      source_attribution, movement, slides, epi_network)
 
 module_path = os.path.dirname(os.path.abspath(__file__)) #path to module
 data_path = os.path.join(module_path,'data')
@@ -323,7 +323,7 @@ class Dashboard:
         """Create widgets - override this"""
         return
 
-    def search_widgets(self, recent_items=8):
+    def search_widgets(self, recent_items=6):
         """Quick search widgets"""
 
         w=140
@@ -720,9 +720,16 @@ class FullDashboard(Dashboard):
             code="window.open(new URL('slides?token=' + token, window.location.href).href, '_blank')")
         self.slide_btn.on_click(self.update_slide_state)
 
+        self.network_token = epi_network.new_token()
+        self.network_btn = pnw.Button(name='Explore Network', icon='topology-star-3',
+                                button_type='primary', width=w)
+        self.network_btn.js_on_click(args={'token': self.network_token},
+           code="window.open(new URL('network?token=' + token, window.location.href).href, '_blank')")
+        self.network_btn.on_click(self.update_network_state)
+
         widgets2 = pn.Column(pn.WidgetBox(nav_pane,
                                         self.colorby_input,self.cmap_input,self.tiplabel_input,
-                                        self.provider_input,self.slide_btn),width=w+30)
+                                        self.provider_input,self.slide_btn,self.network_btn),width=w+30)
         #button toolbar
         self.radius_btn = pnw.Toggle(icon=get_icon('radius'), icon_size=icsize)
         self.split_btn = pnw.Button(icon=get_icon('plot-grid'), description='split view', icon_size=icsize)
@@ -1027,6 +1034,14 @@ class FullDashboard(Dashboard):
                                 tiplabel=self.tiplabel_input.value,
                                 provider=self.provider_input.value,
                                 threshold=self.threshold_input.value)
+        return
+
+    def update_network_state(self, event=None, sub=None):
+        if sub is None:
+            sub = self.apply_filters(self.selected)
+        epi_network.register_selection(self.network_token, sub.index,
+                                            colorby=self.colorby_input.value,
+                                            threshold=self.threshold_input.value)
         return
 
     def point_selected(self, event):

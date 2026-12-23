@@ -233,7 +233,7 @@ def main():
         layout5 = create_bootstrap_layout_cls(
             BadgerPMDashboard,
             'Badger PM',
-            "#2E6555",
+            "#5F3A2A",
             logo=os.path.join(logo_path, 'badger.svg'),
             layers=layers,
             treefile=treefile,
@@ -243,15 +243,23 @@ def main():
         )
         from tracebtb import slides
         layout6 = create_bootstrap_layout_cls(
-            slides.SlideView, 
-            'Slides', 
+            slides.SlideView,
+            'Slides',
             "#584B59",
             logo=os.path.join(logo_path, 'presentation.svg'),
             layers=layers, treefile=treefile, lpis=lpis, settings=settings, **data)
 
+        from tracebtb import epi_network
+        layout7 = create_bootstrap_layout_cls(
+            epi_network.NetworkDashboard,
+            'Epi Network',
+            "#296B47",
+            logo=os.path.join(logo_path, 'network.svg'),
+            layers=layers, treefile=treefile, lpis=lpis, settings=settings, **data)
+
         layouts = {'/':layout1, '/herd':layout2, '/surveillance':layout4,
-                    '/badgerpm':layout5, '/slides':layout6}
-        
+                    '/badgerpm':layout5, '/slides':layout6, '/network':layout7}
+
         port = int(args.port)
         if 'reverse_proxy' in settings:
             #using nginx proxy with basic auth
