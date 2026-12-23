@@ -27,6 +27,7 @@
 import os
 import base64
 from functools import lru_cache
+from itertools import cycle, islice
 import numpy as np
 import pandas as pd
 import geopandas as gpd
@@ -38,7 +39,9 @@ from pyproj import Transformer
 from bokeh.plotting import figure
 from bokeh.models import (ColumnDataSource, GeoJSONDataSource, HoverTool, Range1d,
                           ColorBar, LinearColorMapper)
+from bokeh.transform import factor_cmap
 from bokeh.events import Tap
+from bokeh.palettes import Category10, Category20, Turbo256
 import panel as pn
 import panel.widgets as pnw
 
@@ -156,6 +159,8 @@ class SampleSelectionDashboard(Dashboard):
         #the base class calls setup_widgets, so set what that needs first
         settings = kwargs.get('settings') or {}
         self.iregrid = kwargs.get('ireland_grid')
+        self.lpis_cent = kwargs.get('lpis_cent')
+        self.herds = sorted(self.lpis_cent['SPH_HERD_N'].dropna().astype(str).unique().tolist())
         pm = kwargs.get('badger_pm')
         if pm is None:
             pm = surv.load_badger_pm_table(settings.get('badger_pm'))
@@ -173,7 +178,10 @@ class SampleSelectionDashboard(Dashboard):
         on a phone (see NARROW_ROW_CSS)."""
 
         sw = {'sizing_mode': 'stretch_width'}
-        self.herd_input = pnw.TextInput(name='Herd No.', **sw)
+        #self.herd_input = pnw.TextInput(name='Herd No.', **sw)
+
+        self.herd_input = pnw.Select(name='Herd No.', disabled=False, options=['']+self.herds,
+                                   size=4,**sw)
         self.crs_select = pnw.Select(name='Coordinate system', options=list(INPUT_CRS),
                                      value=DEFAULT_INPUT_CRS, **sw)
         #widget names can't change, so labels cover all the coordinate systems
@@ -189,12 +197,17 @@ class SampleSelectionDashboard(Dashboard):
         self.tap_mode = pnw.Checkbox(name='Tap map to set location', value=True, **sw)
         hint = pn.pane.Markdown('Enter a location or **tap the map** to set it. '
                                 'Then press *Score Sample*.', **sw)
+        metacols = ['lineage','homebred']
+        self.colorby_input = pnw.Select(name='Color sequenced by',options=['']+metacols,
+                                        value='', **sw)
 
+        self.herd_input.param.watch(self.herd_selected, 'value')
         self.crs_select.param.watch(self.crs_changed, 'value')
         self.x_input.param.watch(self.update_marker, 'value')
         self.y_input.param.watch(self.update_marker, 'value')
-        #self.radius_input.param.watch(self.update_marker, 'value')
         self.provider_input.param.watch(self.set_provider, 'value')
+        self.colorby_input.param.watch(self.update_colorby, 'value')
+
         self.score_btn.on_click(self.score_sample)
         self.clear_btn.on_click(self.clear)
 
@@ -241,9 +254,9 @@ class SampleSelectionDashboard(Dashboard):
                               ('Notes', self.about_pane), width=430, dynamic=True,
                               stylesheets=[NARROW_PANEL_CSS])
 
-        widgets = pn.Column(self.herd_input, self.crs_select, self.x_input, self.y_input,
+        widgets = pn.Column(self.herd_input, self.crs_select, #self.x_input, self.y_input,
                             self.score_btn, self.clear_btn, hint, self.tap_mode,
-                            self.provider_input, self.layer_toolbar(),
+                            self.provider_input, self.colorby_input, self.layer_toolbar(),
                             width=240, stylesheets=[NARROW_PANEL_CSS])
         app = pn.Row(widgets, map_col, right_panel, sizing_mode='stretch_both',
                      stylesheets=[NARROW_ROW_CSS])
@@ -274,6 +287,52 @@ class SampleSelectionDashboard(Dashboard):
 
         for model in self.layer_renderers.get(key, []):
             model.visible = bool(visible)
+        return
+
+    def _make_category_colors(self, series, default_color):
+        """Map a pandas Series of categories to hex colors, handling NaNs and any count."""
+
+        if series is None:
+            return [default_color] * len(self.cattle_df)
+
+        str_vals = series.astype(str)
+        valid_mask = series.notna()
+        cats = sorted(str_vals[valid_mask].unique())
+        n_cats = len(cats)
+
+        if n_cats == 0:
+            return ['lightgrey'] * len(series)
+
+        if n_cats <= 10:
+            base_palette = Category10[max(n_cats, 3)]
+        elif n_cats <= 20:
+            base_palette = Category20[n_cats]
+        else:
+            base_palette = Turbo256
+
+        palette = list(islice(cycle(base_palette), n_cats))
+        color_map = dict(zip(cats, palette))
+
+        return [
+            color_map[val] if is_valid else 'lightgrey'
+            for val, is_valid in zip(str_vals, valid_mask)
+        ]
+
+    def update_colorby(self, event=None):
+        col = self.colorby_input.value
+        src = self.cattle_source
+        n = len(src.data['x'])
+
+        if col and col in self.cattle_df.columns:
+            # align to the rows actually kept in the source
+            vals = self.cattle_df[col]
+            if 'sample' in src.data:  # or whatever unique key you have
+                vals = vals.loc[self.cattle_df['sample'].isin(src.data['sample'])]
+            colors = self._make_category_colors(vals, default_color=host_colors['Bovine'])
+        else:
+            colors = [host_colors['Bovine']] * n
+
+        src.data['fill_color'] = list(colors)   # in-place column update, no full rebuild
         return
 
     def build_map(self):
@@ -319,33 +378,61 @@ class SampleSelectionDashboard(Dashboard):
             p.add_layout(colorbar, 'below') #below rather than right: saves width on phones
             self.layer_renderers['grid'] = [r, colorbar]
 
+        #badger PM records
+        pmfields = [('PM id', 'pm_id'), ('Year', 'Year'), ('Sett', 'HERD_NO'), ('Result', 'result')]
+        psrc = points_source(self.pm, [c for _, c in pmfields])
+        cats = ['positive','negative']
+        palette_2 = ["#6b43b5", "#fbf1f6"]
+        mapper = factor_cmap(
+            field_name='result',
+            palette=palette_2,
+            factors=cats,
+        )
+        rp = p.scatter('x', 'y', source=psrc, marker='triangle', size=6, fill_alpha=0.6,
+                       fill_color=mapper, line_color='black', line_width=.6,
+                       legend_label='Badger PM record')
+        self.layer_renderers['pm'] = [rp]
+        #p.add_tools(hover_for(rp, pmfields))
+
         #sequenced isolates
-        fields = [('Sample', 'sample'), ('Herd/Sett', 'HERD_NO'), ('Year', 'Year'),
-                  ('Strain', 'short_name'), ('snp5', 'snp5')]
-        cols = [c for _, c in fields]
         meta = self.meta
-        csrc = points_source(meta[meta.Species == 'Bovine'], cols)
-        rc = p.scatter('x', 'y', source=csrc, marker='circle', size=8, fill_alpha=0.6,
-                       fill_color=host_colors['Bovine'], line_color='black', line_width=0.6,
-                       legend_label='Cattle (sequenced)')
-        rc.visible = False #many points, off by default (matches the toolbar default)
+
+        fields = [
+            ('Sample', 'sample'),
+            ('Herd/Sett', 'HERD_NO'),
+            ('Year', 'Year'),
+            ('Strain', 'short_name'),
+            ('Lineage','lineage'),
+            ('snp5', 'snp5'),
+            ('Homebred','homebred')
+        ]
+        cols = [c for _, c in fields]
+        cattle_df = self.meta[self.meta.Species == 'Bovine']
+        csrc = points_source(cattle_df, cols)
+
+        self.cattle_df = cattle_df
+        self.cattle_base_cols = cols
+        self.cattle_source = csrc
+
+        rc = p.scatter(
+            'x', 'y', source=csrc, marker='circle', size=8, fill_alpha=0.6,
+            fill_color='fill_color', line_color='black', line_width=0.6,
+            legend_label='Cattle (sequenced)',
+        )
+        self.cattle_renderer = rc
         self.layer_renderers['cattle'] = [rc]
         p.add_tools(hover_for(rc, fields))
+
+        # Populate initial colors right after creating csrc and rc
+        self.update_colorby()
+
+        #sequenced badgers
         bsrc = points_source(self.badger, cols)
         rb = p.scatter('x', 'y', source=bsrc, marker='square', size=6, fill_alpha=0.8,
                        fill_color=host_colors['Badger'], line_color='black', line_width=1,
                        legend_label='Badger (sequenced)')
         self.layer_renderers['badger'] = [rb]
         p.add_tools(hover_for(rb, fields))
-
-        #badger PM records
-        pmfields = [('PM id', 'pm_id'), ('Year', 'Year'), ('Sett', 'HERD_NO'), ('Result', 'result')]
-        psrc = points_source(self.pm, [c for _, c in pmfields])
-        rp = p.scatter('x', 'y', source=psrc, marker='triangle', size=6, fill_alpha=0.6,
-                       fill_color='#7b3fa0', line_color='black', line_width=.6,
-                       legend_label='Badger PM record')
-        self.layer_renderers['pm'] = [rp]
-        p.add_tools(hover_for(rp, pmfields))
 
         #new sample and its radius, updated in place
         self.radius_source = ColumnDataSource(data={'xs': [], 'ys': []})
@@ -356,7 +443,7 @@ class SampleSelectionDashboard(Dashboard):
                   line_color='black', line_dash='dashed', line_width=1.5)
 
         self.sample_source = ColumnDataSource(data={'x': [], 'y': []})
-        p.scatter('x', 'y', source=self.sample_source, marker='star', size=24, fill_color='gold',
+        p.scatter('x', 'y', source=self.sample_source, marker='star', size=20, fill_color='gold',
                   line_color='black', line_width=1.5, legend_label='New sample')
 
         p.legend.location = 'top_left'
@@ -396,6 +483,21 @@ class SampleSelectionDashboard(Dashboard):
             return None
         return Point(x, y)
 
+    def herd_selected(self, event=None):
+        """Selecting a herd/sett in the list sets the location, like a map tap"""
+
+        herd = self.herd_input.value
+        if herd is None or herd == '':
+            return
+        row = self.lpis_cent[self.lpis_cent.SPH_HERD_N==herd].iloc[0]
+        x, y = row.geometry.x, row.geometry.y
+        pt = Point(x,y)
+        epsg = INPUT_CRS[self.crs_select.value][0]
+        x, y = transform_xy(pt.x, pt.y, IRISH_GRID, epsg)
+        self.set_xy(x, y, epsg)
+        self.update_marker(zoom=True)
+        return
+
     def crs_changed(self, event):
         """Change coordinate system. Re-express any entered location in it"""
 
@@ -424,12 +526,14 @@ class SampleSelectionDashboard(Dashboard):
         epsg = INPUT_CRS[self.crs_select.value][0]
         x, y = transform_xy(event.x, event.y, WEB_MERCATOR, epsg)
         self.set_xy(x, y, epsg)
+        self.herd_input.value = None
         return
 
-    def update_marker(self, event=None, zoom=False):
+    def update_marker(self, event=None, pt=None, zoom=False):
         """Show the new sample marker and radius on the map"""
 
-        pt = self.get_input_point()
+        if pt is None:
+            pt = self.get_input_point()
         if pt is None:
             self.sample_source.data = {'x': [], 'y': []}
             self.radius_source.data = {'xs': [], 'ys': []}
@@ -445,7 +549,7 @@ class SampleSelectionDashboard(Dashboard):
         self.pm_radius_source.data = {'xs': [list(xs)], 'ys': [list(ys)]}
         if zoom:
             x0, y0, x1, y1 = circle.iloc[0].bounds
-            padx, pady = (x1 - x0) * 0.6, (y1 - y0) * 0.6
+            padx, pady = (x1 - x0) * 3, (y1 - y0) * 3
             self.fig.x_range.start, self.fig.x_range.end = x0 - padx, x1 + padx
             self.fig.y_range.start, self.fig.y_range.end = y0 - pady, y1 + pady
         return
@@ -564,6 +668,7 @@ class SampleSelectionDashboard(Dashboard):
         #self.tier_pane.object = ''
         self.reasons_pane.object = ''
         self.context_table.object = None
+        self.herd_input.value = None
         self.show_status('')
         return
 

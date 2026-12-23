@@ -187,7 +187,7 @@ def main():
         layout1 = create_bootstrap_layout_cls(
             dashboards.FullDashboard,
             'Main',
-            '#4B7CC1',
+            "#4B72A8",
             layers=layers,
             treefile=treefile,
             lpis=lpis,
@@ -222,7 +222,7 @@ def main():
         layout4 = create_bootstrap_layout_cls(
             SampleSelectionDashboard,
             'Surveillance',
-            "#7F372D",
+            "#75433C",
             logo=os.path.join(logo_path, 'surveillance.svg'),
             layers=layers,
             treefile=treefile,
@@ -233,15 +233,25 @@ def main():
         layout5 = create_bootstrap_layout_cls(
             BadgerPMDashboard,
             'Badger PM',
-            "#236452",
-            logo=os.path.join(logo_path, 'badger.png'),
+            "#2E6555",
+            logo=os.path.join(logo_path, 'badger.svg'),
             layers=layers,
             treefile=treefile,
             lpis=lpis,
             settings=settings,
             **data
         )
-        layouts = {'/':layout1, '/herd':layout2, '/surveillance':layout4, '/badgerpm':layout5}
+        from tracebtb import slides
+        layout6 = create_bootstrap_layout_cls(
+            slides.SlideView, 
+            'Slides', 
+            "#584B59",
+            logo=os.path.join(logo_path, 'presentation.svg'),
+            layers=layers, treefile=treefile, lpis=lpis, settings=settings, **data)
+
+        layouts = {'/':layout1, '/herd':layout2, '/surveillance':layout4,
+                    '/badgerpm':layout5, '/slides':layout6}
+        
         port = int(args.port)
         if 'reverse_proxy' in settings:
             #using nginx proxy with basic auth

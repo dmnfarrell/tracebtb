@@ -31,7 +31,8 @@ import panel.widgets as pnw
 pn.extension('tabulator')
 pn.config.throttled = True
 
-from tracebtb import core, tools, plotting, trees, bokeh_plot, source_attribution, movement
+from tracebtb import (core, tools, plotting, trees, bokeh_plot,
+                      source_attribution, movement, slides)
 
 module_path = os.path.dirname(os.path.abspath(__file__)) #path to module
 data_path = os.path.join(module_path,'data')
@@ -711,10 +712,17 @@ class FullDashboard(Dashboard):
         self.cmap_input = pnw.Select(name='colormap',options=colormaps,value='Set1',width=w)
         self.tiplabel_input = pnw.Select(name='tip label',options=list(self.meta.columns),value='sample',width=w)
         self.provider_input = pnw.Select(name='provider',options=['']+bokeh_plot.providers,value='CartoDB Positron',width=w)
-        self.pointstyle_input = pnw.Select(name='points display',options=['default','pie'],value='default',width=w)
+        #self.pointstyle_input = pnw.Select(name='points display',options=['default','pie'],value='default',width=w)
+
+        self.slide_token = slides.new_token()
+        self.slide_btn = pnw.Button(name='Slide view', icon='presentation', button_type='primary', width=w)   #use your own icon/size
+        self.slide_btn.js_on_click(args={'token': self.slide_token},
+            code="window.open(new URL('slides?token=' + token, window.location.href).href, '_blank')")
+        self.slide_btn.on_click(self.update_slide_state)
+
         widgets2 = pn.Column(pn.WidgetBox(nav_pane,
                                         self.colorby_input,self.cmap_input,self.tiplabel_input,
-                                        self.provider_input,self.pointstyle_input),width=w+30)
+                                        self.provider_input,self.slide_btn),width=w+30)
         #button toolbar
         self.radius_btn = pnw.Toggle(icon=get_icon('radius'), icon_size=icsize)
         self.split_btn = pnw.Button(icon=get_icon('plot-grid'), description='split view', icon_size=icsize)
@@ -755,7 +763,7 @@ class FullDashboard(Dashboard):
         self.colorby_input.param.watch(self.update, 'value')
         self.cmap_input.param.watch(self.update, 'value')
         self.tiplabel_input.param.watch(self.update, 'value')
-        self.pointstyle_input.param.watch(self.update, 'value')
+        #self.pointstyle_input.param.watch(self.update, 'value')
         self.radius_btn.param.watch(self.update, 'value')
         self.tree_btn.param.watch(self.update, 'value')
         self.parcels_btn.param.watch(self.update, 'value')
@@ -909,16 +917,16 @@ class FullDashboard(Dashboard):
         labelsize = self.labelsize_input.value
         legsize = self.legendsize_input.value
 
-        if self.pointstyle_input.value == 'default':
-            p = bokeh_plot.plot_selection(sub, pcls, provider=provider, ms=ms, lw=lw,
-                                            col=col, legend=legend, labels=labels,
-                                            legend_fontsize=legsize, label_fontsize=labelsize,
-                                            scalebar=self.scalebar_input.value)
-            p.on_event(Tap, self.point_selected)
-        else:
-            p = bokeh_plot.scatter_pie(sub, 'HERD_NO', col, cm1, provider=provider,
-                                            legend=legend, legend_fontsize=legsize,
-                                            scalebar=self.scalebar_input.value)
+        #if self.pointstyle_input.value == 'default':
+        p = bokeh_plot.plot_selection(sub, pcls, provider=provider, ms=ms, lw=lw,
+                                        col=col, legend=legend, labels=labels,
+                                        legend_fontsize=legsize, label_fontsize=labelsize,
+                                        scalebar=self.scalebar_input.value)
+        p.on_event(Tap, self.point_selected)
+
+        #p = bokeh_plot.scatter_pie(sub, 'HERD_NO', col, cm1, provider=provider,
+        #                                legend=legend, legend_fontsize=legsize,
+        #                                scalebar=self.scalebar_input.value)
 
         if self.showcounties_btn.value is True:
             bokeh_plot.plot_counties(p)
@@ -1007,6 +1015,18 @@ class FullDashboard(Dashboard):
 
         #p.x_range = Range1d(cur_x[0], cur_x[1])
         #p.y_range = Range1d(cur_y[0], cur_y[1])
+        return
+
+    def update_slide_state(self, event=None, sub=None):
+        """Store the current selection for the slide tab"""
+
+        if sub is None:
+            sub = self.apply_filters(self.selected)
+        slides.register_selection(self.slide_token, sub.index,
+                                colorby=self.colorby_input.value,
+                                tiplabel=self.tiplabel_input.value,
+                                provider=self.provider_input.value,
+                                threshold=self.threshold_input.value)
         return
 
     def point_selected(self, event):
@@ -1184,22 +1204,6 @@ class FullDashboard(Dashboard):
         self.update(sub=found)
         self.add_to_history()
         return
-
-    '''def find_related(self, event=None):
-        """Find related samples"""
-
-        sub = self.selected
-        idx = list(sub.index)
-        dist = self.threshold_input.value
-        names=[]
-        for i in idx:
-            found = tools.get_within_distance(self.snpdist, i, dist)
-            names.extend(found)
-        names = list(set(names))
-        sub = self.meta.loc[names]
-        self.update(sub=sub)
-        self.add_to_history()
-        return'''
 
     def select_herds(self, event=None):
 
